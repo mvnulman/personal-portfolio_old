@@ -47,7 +47,7 @@ jobs:
             if [ "${ENFORCE_TESTS:-false}" = "true" ]; then
               return 1
             fi
-            echo "::warning title=Testes falharam::Testes falharam, mas install/build passaram; o auto-merge seguira apenas com o build. Defina a variavel ENFORCE_TESTS=true no repo para bloquear."
+            echo "::warning title=Testes falharam::Testes falharam, mas install/build passaram; o CI continua apenas com o build. Defina a variavel ENFORCE_TESTS=true no repo para bloquear."
           }
 
           for dir in . client server frontend backend web api; do
@@ -87,6 +87,16 @@ jobs:
                   npm install
                 fi
                 PM=npm
+              fi
+
+              # Prisma: gera o client antes do build (ex.: NestJS + monorepo)
+              if [ -f prisma/schema.prisma ] && [ -x node_modules/.bin/prisma ]; then
+                echo "::group::Generating Prisma client"
+                if [ "$PM" = "pnpm" ]; then pnpm exec prisma generate
+                elif [ "$PM" = "yarn" ]; then yarn prisma generate
+                else npx --no-install prisma generate
+                fi
+                echo "::endgroup::"
               fi
 
               has_build=$(node -e "const p=require('./package.json');process.stdout.write(p.scripts&&p.scripts.build?'yes':'no')")
@@ -150,33 +160,3 @@ jobs:
             echo "No package manifests found; nothing to test."
           fi
 
-  dependabot-auto-merge:
-    name: dependabot-auto-merge
-    needs: ci
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event_name == 'pull_request' && !github.event.pull_request.draft
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - name: Detect workflow changes
-        id: files
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          REPO: ${{ github.repository }}
-        run: |
-          if gh api "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --paginate --jq '.[].filename' | grep -q '^\.github/workflows/'; then
-            echo "workflow=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "workflow=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # PRs que alteram workflows sao mergeados pelo workflow central do repo-policy
-      # (o GITHUB_TOKEN nao tem permissao 'workflows' para mergear esses arquivos).
-      - name: Merge Dependabot update
-        if: steps.files.outputs.workflow != 'true'
-        run: gh pr merge --squash "$PR_URL"
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
